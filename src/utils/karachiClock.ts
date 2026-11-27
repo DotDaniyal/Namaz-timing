@@ -8,26 +8,41 @@ export interface KarachiClockSnapshot {
   formattedTime12: string;
 }
 
-export function getKarachiNow(now: Date = new Date()): KarachiClockSnapshot {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Karachi',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(now);
+const KARACHI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Karachi',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
 
-  const get = (type: string) => parts.find((p) => p.type === type)?.value || '0';
-  const year = get('year');
-  const month = get('month');
-  const day = get('day');
-  let hours24 = Number(get('hour'));
+export function getKarachiNow(now: Date = new Date()): KarachiClockSnapshot {
+  const parts = KARACHI_PARTS_FORMATTER.formatToParts(now);
+
+  let year = '0000';
+  let month = '00';
+  let day = '00';
+  let hourStr = '0';
+  let minuteStr = '0';
+  let secondStr = '0';
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.type === 'year') year = p.value;
+    else if (p.type === 'month') month = p.value;
+    else if (p.type === 'day') day = p.value;
+    else if (p.type === 'hour') hourStr = p.value;
+    else if (p.type === 'minute') minuteStr = p.value;
+    else if (p.type === 'second') secondStr = p.value;
+  }
+
+  let hours24 = Number(hourStr);
   if (hours24 === 24) hours24 = 0;
-  const minutes = Number(get('minute'));
-  const seconds = Number(get('second'));
+  const minutes = Number(minuteStr);
+  const seconds = Number(secondStr);
 
   const period = hours24 >= 12 ? 'PM' : 'AM';
   const h12 = hours24 % 12 === 0 ? 12 : hours24 % 12;

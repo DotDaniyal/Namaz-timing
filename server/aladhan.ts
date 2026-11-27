@@ -58,18 +58,34 @@ const WEEKDAY_MAP: Record<string, number> = {
   Saturday: 6,
 };
 
+const KARACHI_PARTS_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Karachi',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  weekday: 'long',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
+
+const KARACHI_EN_FMT = new Intl.DateTimeFormat('en-PK', {
+  timeZone: 'Asia/Karachi',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
+
+const KARACHI_UR_FMT = new Intl.DateTimeFormat('ur-PK', {
+  timeZone: 'Asia/Karachi',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+});
+
 export function getKarachiDateInfo(now: Date = new Date()): KarachiDateInfo {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Karachi',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'long',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).formatToParts(now);
+  const parts = KARACHI_PARTS_FMT.formatToParts(now);
 
   const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
   const year = Number(get('year'));
@@ -85,20 +101,6 @@ export function getKarachiDateInfo(now: Date = new Date()): KarachiDateInfo {
   const isoDate = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   const time24 = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
 
-  const formattedDateEn = new Intl.DateTimeFormat('en-PK', {
-    timeZone: 'Asia/Karachi',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(now);
-
-  const formattedDateUr = new Intl.DateTimeFormat('ur-PK', {
-    timeZone: 'Asia/Karachi',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  }).format(now);
-
   return {
     isoDate,
     year,
@@ -108,8 +110,8 @@ export function getKarachiDateInfo(now: Date = new Date()): KarachiDateInfo {
     weekdayEn,
     time24,
     seconds,
-    formattedDateEn,
-    formattedDateUr,
+    formattedDateEn: KARACHI_EN_FMT.format(now),
+    formattedDateUr: KARACHI_UR_FMT.format(now),
   };
 }
 
@@ -158,7 +160,7 @@ async function fetchAlAdhanTimings(
     city,
   )}&country=${encodeURIComponent(country)}&method=${method}&school=${school}&adjustment=${adjustment}`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  const timer = setTimeout(() => controller.abort(), 4000);
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`AlAdhan API returned ${res.status}`);
@@ -166,6 +168,14 @@ async function fetchAlAdhanTimings(
   } finally {
     clearTimeout(timer);
   }
+}
+
+let memoryDailyCache: { cacheKey: string; expiresAt: number; result: AlAdhanDailyResult } | null =
+  null;
+const inFlightDailyFetches = new Map<string, Promise<AlAdhanDailyResult>>();
+
+export function invalidateDailyCache(): void {
+  memoryDailyCache = null;
 }
 
 export async function fetchAndCacheKarachiDailyData(
@@ -226,8 +236,18 @@ export async function fetchAndCacheKarachiDailyData(
   const hasTodayHijriCache =
     hijriSettings.cached_karachi_date === karachi.isoDate && hijriSettings.cached_hijri_day !== null;
 
+  const city = settings.karachi_city || 'Karachi';
+  const country = settings.karachi_country || 'Pakistan';
+  const method = settings.calculation_method || 1;
+  const adj = hijriSettings.adjustment_days || 0;
+  const memKey = `${karachi.isoDate}|${city}|${country}|${method}|${adj}|${hijriSettings.manual_override_enabled}`;
+
+  if (!forceRefresh && memoryDailyCache && memoryDailyCache.cacheKey === memKey && memoryDailyCache.expiresAt > Date.now()) {
+    return memoryDailyCache.result;
+  }
+
   if (!forceRefresh && cachedMaghribToday && cachedAstroToday && hasTodayHijriCache) {
-    return {
+    const dbResult: AlAdhanDailyResult = {
       karachiDate: karachi.isoDate,
       sunsetTime: cachedMaghribToday.sunset_time,
       maghribApiTime: cachedMaghribToday.maghrib_api_time,
@@ -251,6 +271,13 @@ export async function fetchAndCacheKarachiDailyData(
       },
       hijri: resolveHijriFromSettings(hijriSettings, 'aladhan'),
     };
+    memoryDailyCache = { cacheKey: memKey, expiresAt: Date.now() + 1000 * 60 * 10, result: dbResult };
+    return dbResult;
+  }
+
+  if (!forceRefresh) {
+    const existing = inFlightDailyFetches.get(memKey);
+    if (existing) return existing;
   }
 
   const dd = String(karachi.day).padStart(2, '0');
@@ -260,10 +287,7 @@ export async function fetchAndCacheKarachiDailyData(
   const mmNext = String(tomorrow.month).padStart(2, '0');
   const yyyyNext = tomorrow.year;
 
-  const city = settings.karachi_city || 'Karachi';
-  const country = settings.karachi_country || 'Pakistan';
-  const method = settings.calculation_method || 1;
-  const adj = hijriSettings.adjustment_days || 0;
+  const fetchTask = (async (): Promise<AlAdhanDailyResult> => {
 
   try {
     // Fetch Hanafi (school=1), Standard (school=0 for Mithl Awwal), and tomorrow's Fajr in parallel
@@ -365,7 +389,7 @@ export async function fetchAndCacheKarachiDailyData(
 
     const updatedHijri = db.prepare(`SELECT * FROM hijri_date_settings WHERE id = 1`).get() as typeof hijriSettings;
 
-    return {
+    const freshResult: AlAdhanDailyResult = {
       karachiDate: karachi.isoDate,
       sunsetTime: sunset,
       maghribApiTime: maghribStart,
@@ -389,6 +413,8 @@ export async function fetchAndCacheKarachiDailyData(
       },
       hijri: resolveHijriFromSettings(updatedHijri, 'aladhan'),
     };
+    memoryDailyCache = { cacheKey: memKey, expiresAt: Date.now() + 1000 * 60 * 10, result: freshResult };
+    return freshResult;
   } catch {
     const latestCached = db
       .prepare(`SELECT * FROM daily_maghrib_times ORDER BY karachi_date DESC LIMIT 1`)
@@ -441,6 +467,14 @@ export async function fetchAndCacheKarachiDailyData(
           },
       hijri: resolveHijriFromSettings(hijriSettings, hijriSettings.cached_hijri_day ? 'cached' : 'unavailable'),
     };
+  }
+  })();
+
+  inFlightDailyFetches.set(memKey, fetchTask);
+  try {
+    return await fetchTask;
+  } finally {
+    inFlightDailyFetches.delete(memKey);
   }
 }
 

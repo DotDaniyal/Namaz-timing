@@ -5,7 +5,10 @@ import path from 'path';
 import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({mode}) => {
+export default defineConfig(({command, mode}) => {
+  if (command === 'build') {
+    process.env.NODE_ENV = 'production';
+  }
   const env = loadEnv(mode, process.cwd(), '');
   const rawAppUrl = (
     env.VITE_APP_URL ||
@@ -20,6 +23,7 @@ export default defineConfig(({mode}) => {
     define: {
       'import.meta.env.APP_URL': JSON.stringify(publicAppUrl),
       'import.meta.env.VITE_APP_URL': JSON.stringify(publicAppUrl),
+      ...(command === 'build' ? {'process.env.NODE_ENV': JSON.stringify('production')} : {}),
     },
     plugins: [
       react(),
@@ -133,6 +137,24 @@ export default defineConfig(({mode}) => {
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
+      },
+    },
+    build: {
+      target: 'es2020',
+      minify: 'esbuild',
+      cssMinify: true,
+      sourcemap: false,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              },
+            ],
+          },
+        },
       },
     },
     server: {

@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import express from 'express';
-import { fetchAndCacheKarachiDailyData, getKarachiDateInfo } from './aladhan.ts';
+import {
+  fetchAndCacheKarachiDailyData,
+  getKarachiDateInfo,
+  invalidateDailyCache,
+} from './aladhan.ts';
 import {
   clearSessionCookie,
   createSessionToken,
@@ -55,7 +59,12 @@ export function createApiApp(): express.Express {
     res.json({ ok: true, timezone: 'Asia/Karachi', karachiDate: getKarachiDateInfo().isoDate });
   });
 
-  app.get('/api/timetable/today', async (_req, res) => {
+  app.get('/api/timetable/today', async (req, res) => {
+    const isFresh = req.query.fresh === '1';
+    res.setHeader(
+      'Cache-Control',
+      isFresh ? 'no-store' : 'public, max-age=30, s-maxage=60, stale-while-revalidate=300',
+    );
     try {
       const payload = await buildTodayTimetablePayload(false);
       res.json(payload);
@@ -72,7 +81,12 @@ export function createApiApp(): express.Express {
     }
   });
 
-  app.get('/api/schedule/annual', (_req, res) => {
+  app.get('/api/schedule/annual', (req, res) => {
+    const isFresh = req.query.fresh === '1';
+    res.setHeader(
+      'Cache-Control',
+      isFresh ? 'no-store' : 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600',
+    );
     try {
       const db = getDb();
       const rows = db
@@ -455,11 +469,13 @@ export function createApiApp(): express.Express {
       ).run();
     }
 
+    invalidateDailyCache();
     res.json({ ok: true });
   });
 
   app.post('/api/admin/maghrib/refresh', requireAdmin, async (_req, res) => {
     const db = getDb();
+    invalidateDailyCache();
     const result = await fetchAndCacheKarachiDailyData(db, true);
     res.json({ ok: true, result });
   });

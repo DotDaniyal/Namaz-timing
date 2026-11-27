@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -12,7 +12,6 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { Language, TimetablePayload } from '../types/timetable';
@@ -24,9 +23,15 @@ import {
   getKarachiNow,
   type KarachiClockSnapshot,
 } from '../utils/karachiClock';
-import { AnnualScheduleModal } from './AnnualScheduleModal';
-import { LegalModal } from './LegalModal';
+import { KarachiClockDisplay } from './KarachiClockDisplay';
 import { MosqueEmblem } from './MosqueEmblem';
+
+const AnnualScheduleModal = lazy(() =>
+  import('./AnnualScheduleModal').then((m) => ({ default: m.AnnualScheduleModal })),
+);
+const LegalModal = lazy(() =>
+  import('./LegalModal').then((m) => ({ default: m.LegalModal })),
+);
 
 interface PublicTimetableProps {
   data: TimetablePayload | null;
@@ -56,7 +61,7 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
-  const [clock, setClock] = useState<KarachiClockSnapshot>(() => getKarachiNow());
+  const [minuteClock, setMinuteClock] = useState<KarachiClockSnapshot>(() => getKarachiNow());
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [expandedActiveKey, setExpandedActiveKey] = useState<string | null>(null);
@@ -85,23 +90,16 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
   });
   const [alertFeedback, setAlertFeedback] = useState('');
 
-  // Tick Karachi clock every second & trigger daily refresh when Karachi date rolls over
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      const next = getKarachiNow();
-      setClock(next);
-      if (data && next.isoDate !== data.date.karachiIso) {
-        onRefresh();
-      }
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [data, onRefresh]);
+  const handleMinuteTick = useCallback((snapshot: KarachiClockSnapshot) => {
+    setMinuteClock(snapshot);
+  }, []);
 
   // Poll for newly published mosque notifications when visitor opted in
   useEffect(() => {
     if (!alertsSubscribed) return;
     let lastId = Number(localStorage.getItem('masjid_last_dispatch_id') || '0');
     const checkDispatches = async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const res = await fetch(`/api/notifications/latest?sinceId=${lastId}`);
         if (!res.ok) return;
@@ -130,8 +128,8 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
 
   const countdown = useMemo(() => {
     if (!data) return null;
-    return computeNextPrayer(data.prayers, clock);
-  }, [data, clock]);
+    return computeNextPrayer(data.prayers, minuteClock);
+  }, [data, minuteClock]);
 
   const qazaEnabled = Boolean(data?.qazaConfig?.enabledOnPublic);
 
@@ -144,11 +142,11 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
     }
     return getActivePrayerState(
       data.prayers,
-      clock,
+      minuteClock,
       data.qazaConfig?.warningThresholdMinutes ?? 20,
       data.qazaConfig?.ishaEndRule,
     );
-  }, [data, qazaEnabled, clock]);
+  }, [data, qazaEnabled, minuteClock]);
 
   const handleToggleAlerts = async () => {
     setAlertFeedback('');
@@ -397,15 +395,8 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
         </div>
 
         {/* Mobile Responsive Navigation Drawer (keeps mosque branding centered on mobile) */}
-        <AnimatePresence>
-          {mobileMenuOpen && (
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={reduceMotion ? undefined : { opacity: 0, height: 0 }}
-              transition={{ duration: 0.2 }}
-              className="md:hidden border-t border-[#C9A24D]/20 bg-[#062218]/98 px-4 py-3 space-y-1.5 overflow-hidden"
-            >
+        {mobileMenuOpen && (
+          <div className="md:hidden border-t border-[#C9A24D]/20 bg-[#062218]/98 px-4 py-3 space-y-1.5">
               <button
                 type="button"
                 onClick={() => scrollToSection('section-timings')}
@@ -507,9 +498,8 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
                   <span>{t.adminAccess}</span>
                 </button>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+          </div>
+        )}
       </header>
 
       {/* Main Content Container */}
@@ -550,12 +540,7 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
         )}
 
         {data && (
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-            className="space-y-6"
-          >
+          <div className="space-y-6">
             {/* HERO DATE + LUMINOUS GOLD LIVE KARACHI CLOCK & NEXT PRAYER COUNTDOWN */}
             <section
               aria-label="Current dates, Karachi local time, and next prayer countdown"
@@ -605,33 +590,15 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
                 </div>
               </div>
 
-              <div
-                className={`${isUrdu ? 'sm:text-left' : 'sm:text-right'} shrink-0 space-y-0.5`}
-                dir="ltr"
-              >
-                <div className="font-mono-tabular text-3xl sm:text-4xl font-semibold tracking-wide text-[#E2C16B] leading-none">
-                  {clock.formattedTime12}
-                </div>
-                {countdown?.nextPrayer && (
-                  <div className="text-xs sm:text-sm text-[#D7E6DF] flex items-center sm:justify-end gap-1.5 flex-wrap">
-                    <span className={isUrdu ? 'font-urdu' : ''}>
-                      {countdown.isTomorrow ? t.tomorrowFajr : t.nextPrayer}:
-                    </span>
-                    <span
-                      className={`font-semibold text-white ${
-                        isUrdu ? 'font-urdu' : 'font-display text-base'
-                      }`}
-                    >
-                      {isUrdu ? countdown.nextPrayer.nameUr : countdown.nextPrayer.nameEn}
-                    </span>
-                    <span className="font-mono-tabular text-[#E2C16B]">
-                      · {String(countdown.hours).padStart(2, '0')}:
-                      {String(countdown.minutes).padStart(2, '0')}:
-                      {String(countdown.seconds).padStart(2, '0')}
-                    </span>
-                  </div>
-                )}
-              </div>
+              <KarachiClockDisplay
+                prayers={data.prayers}
+                language={language}
+                nextPrayerLabel={t.nextPrayer}
+                tomorrowFajrLabel={t.tomorrowFajr}
+                karachiIsoDate={data.date.karachiIso}
+                onMinuteTick={handleMinuteTick}
+                onDateRollover={onRefresh}
+              />
             </section>
 
             {/* TIMETABLE SECTION ANCHOR */}
@@ -1518,7 +1485,7 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
                 {t.quranQuoteRef}
               </div>
             </section>
-          </motion.div>
+          </div>
         )}
       </main>
 
@@ -1595,19 +1562,27 @@ export const PublicTimetable: React.FC<PublicTimetableProps> = ({
         </div>
       </footer>
 
-      {/* Annual PDF Schedule Modal */}
-      <AnnualScheduleModal
-        open={showScheduleModal}
-        onClose={() => setShowScheduleModal(false)}
-        language={language}
-      />
+      {/* Annual PDF Schedule Modal (lazy-loaded on demand) */}
+      {showScheduleModal && (
+        <Suspense fallback={null}>
+          <AnnualScheduleModal
+            open={showScheduleModal}
+            onClose={() => setShowScheduleModal(false)}
+            language={language}
+          />
+        </Suspense>
+      )}
 
-      {/* Legal Policy Modal */}
-      <LegalModal
-        type={legalModal}
-        onClose={() => setLegalModal(null)}
-        language={language}
-      />
+      {/* Legal Policy Modal (lazy-loaded on demand) */}
+      {legalModal && (
+        <Suspense fallback={null}>
+          <LegalModal
+            type={legalModal}
+            onClose={() => setLegalModal(null)}
+            language={language}
+          />
+        </Suspense>
+      )}
 
       {/* iOS Safari Add-to-Home-Screen Guide */}
       {showIOSGuide && (
